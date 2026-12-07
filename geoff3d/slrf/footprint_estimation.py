@@ -237,6 +237,7 @@ def estimate_footprints_sequentially(
             norm_type=norm_type,
         )
         chunk_views = filter_views_for_prior_policy(chunk_views_raw, prior_policy)
+        torch.manual_seed(int(getattr(args, "inference_seed", 0)) + 610000 + chunk_id)
         with torch.no_grad():
             preds = model(chunk_views)
         _, _, maps, masks, cameras = collect_pred_outputs(

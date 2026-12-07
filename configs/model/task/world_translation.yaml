@@ -1,0 +1,13 @@
+defaults:
+  - default
+
+# Inference with RGB images and world-frame camera translation only.
+ray_dirs_prob: 0.0
+depth_prob: 0.0
+sparse_depth_prob: 0.0
+sparsification_removal_percent: 0.0
+world_translation_prob: 1.0
+world_rotation_prob: 0.0
+
+world_translation_prior_jitter:
+  enabled: false

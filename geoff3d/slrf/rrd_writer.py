@@ -667,7 +667,7 @@ def input_pose_centers_by_stem(
         for stem in meta.get("stems", []):
             stem = str(stem)
             cam = cams.get(stem)
-            if cam is None:
+            if cam is None or not cam.get("translation_prior_available", True):
                 continue
             out.append(
                 {

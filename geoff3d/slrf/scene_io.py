@@ -792,6 +792,8 @@ def _load_chunk_frame_cpu(args: Tuple[Dict[str, object], Dict[str, object], int,
         "K": K,
         "T_c2w": T_c2w,
         "need_rays": bool(need_rays),
+        "translation_prior_available": bool((cam or {}).get("translation_prior_available", True)),
+        "rotation_prior_available": bool((cam or {}).get("rotation_prior_available", True)),
     }
 
 
@@ -888,6 +890,14 @@ def load_chunk_views_from_scene(
             view["camera_pose_quats"] = pose_quat_t
             view["camera_pose_trans"] = pose_trans_t
             view["world_translation"] = pose_trans_t
+            if "prior_robustness" in meta:
+                translation_available = bool(frame["translation_prior_available"])
+                rotation_available = bool(frame["rotation_prior_available"])
+                view["world_translation_mask"] = torch.tensor([translation_available], dtype=torch.bool, device=device)
+                view["world_rotation_mask"] = torch.tensor([rotation_available], dtype=torch.bool, device=device)
+                if not translation_available:
+                    view["world_translation"] = torch.zeros_like(pose_trans_t)
+                    view["camera_pose_trans"] = torch.zeros_like(pose_trans_t)
 
             if bool(frame.get("need_rays", False)):
                 _, ray_dirs_t = get_rays_in_camera_frame(

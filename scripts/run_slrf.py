@@ -112,6 +112,7 @@ from geoff3d.slrf.geometry_align import (
 )
 from geoff3d.slrf.rrd_writer import save_spatial_rrd, input_pose_centers_by_stem
 from geoff3d.slrf.pose_perturb import perturb_scene_camera_poses
+from geoff3d.slrf.prior_robustness import corrupt_scene_priors
 from geoff3d.slrf.chunk_post_align import (
     apply_deferred_chunk_post_alignment,
     compute_adjacent_chunk_seam_error,
@@ -161,6 +162,9 @@ def main(cfg: DictConfig) -> None:
                 f"GeoFF3D does not support align={args.align!r}. "
                 f"Supported modes: {sorted(ALIGN_MODES)}"
             )
+    elif model_name == "pi3x" and align_mode == "orientation_scale_yaw_translation":
+        if str(args.pose_prior) != "input":
+            raise ValueError("Pi3X orientation initialization requires pose_prior=input.")
     elif align_mode != "sim3":
         raise ValueError(
             f"Model {model_name!r} only supports align=sim3, "
@@ -211,6 +215,9 @@ def main(cfg: DictConfig) -> None:
             f"got {args.footprint_estimation!r}."
         )
 
+    if args.footprint_axes not in {"auto", "xy"}:
+        raise ValueError("footprint_axes must be auto or xy.")
+
     stage("Footprint Estimation", f"method={args.footprint_estimation}")
     if args.spatial_partition == "temporal":
         footprint_axes = "xy"
@@ -243,6 +250,7 @@ def main(cfg: DictConfig) -> None:
         enabled=True,
     )
     run_logger.install()
+    reconstruction_wall_start = time.perf_counter()
     stage("Setup", f"scene={args.scene_dir}, output={args.output_path}, model={args.model}")
 
     device = resolve_device(args.device)
@@ -299,33 +307,47 @@ def main(cfg: DictConfig) -> None:
                 f"missing_depths={missing_depths[:8]}."
             )
 
-    # 模拟扰相机位姿
-    pose_perturb_meta = perturb_scene_camera_poses(
-        meta,
-        enabled=bool(args.pose_perturb),
-        seed=int(args.pose_perturb_seed_offset),
-        xy_std=float(args.pose_perturb_xy_std),
-        z_std=float(args.pose_perturb_z_std),
-        yaw_std_deg=float(args.pose_perturb_yaw_std_deg),
-        xy_max=float(args.pose_perturb_xy_max),
-        z_max=float(args.pose_perturb_z_max),
-        yaw_max_deg=float(args.pose_perturb_yaw_max_deg),
-    )
-    if bool(args.pose_perturb):
-        print(
-            "[INFO] Pose perturbation enabled at input stage: "
-            f"scope={pose_perturb_meta.get('scope')}, "
-            f"perturbed={pose_perturb_meta.get('num_perturbed_cameras', 0)}/"
-            f"{pose_perturb_meta.get('num_cameras', 0)}, "
-            f"xy_std={float(args.pose_perturb_xy_std):.6g}m, "
-            f"z_std={float(args.pose_perturb_z_std):.6g}m, "
-            f"yaw_std={float(args.pose_perturb_yaw_std_deg):.6g}deg"
+    if bool(args.pose_robustness.get("enabled", False)):
+        if model_name != "geoff3d" or args.footprint_estimation != "sequential":
+            raise ValueError("Experiment 4 requires GeoFF3D and predicted sequential footprints.")
+        if args.depth_prior == "input" or not bool(args.pose_perturb):
+            raise ValueError("Robustness mode requires pose_perturb=true and no input reference depth.")
+        robustness_meta = corrupt_scene_priors(
+            meta, args.pose_robustness,
+            seed=int(args.pose_perturb_seed_offset),
         )
-        run_logger.detail(
-            "Pose perturbation config: "
-            + json.dumps(pose_perturb_meta, ensure_ascii=False)
+        (output_dir / "prior_robustness.json").write_text(
+            json.dumps(robustness_meta, indent=2), encoding="utf-8"
         )
-        
+        print("[PRIOR ROBUSTNESS] " + json.dumps({k: v for k, v in robustness_meta.items() if k not in {"availability", "samples"}}))
+    else:
+        # 模拟扰相机位姿
+        pose_perturb_meta = perturb_scene_camera_poses(
+            meta,
+            enabled=bool(args.pose_perturb),
+            seed=int(args.pose_perturb_seed_offset),
+            xy_std=float(args.pose_perturb_xy_std),
+            z_std=float(args.pose_perturb_z_std),
+            yaw_std_deg=float(args.pose_perturb_yaw_std_deg),
+            xy_max=float(args.pose_perturb_xy_max),
+            z_max=float(args.pose_perturb_z_max),
+            yaw_max_deg=float(args.pose_perturb_yaw_max_deg),
+        )
+        if bool(args.pose_perturb):
+            print(
+                "[INFO] Pose perturbation enabled at input stage: "
+                f"scope={pose_perturb_meta.get('scope')}, "
+                f"perturbed={pose_perturb_meta.get('num_perturbed_cameras', 0)}/"
+                f"{pose_perturb_meta.get('num_cameras', 0)}, "
+                f"xy_std={float(args.pose_perturb_xy_std):.6g}m, "
+                f"z_std={float(args.pose_perturb_z_std):.6g}m, "
+                f"yaw_std={float(args.pose_perturb_yaw_std_deg):.6g}deg"
+            )
+            run_logger.detail(
+                "Pose perturbation config: "
+                + json.dumps(pose_perturb_meta, ensure_ascii=False)
+            )
+
     views, meta, ignored_no_pose = filter_views_meta_to_valid_poses(
         views,
         meta,
@@ -366,8 +388,11 @@ def main(cfg: DictConfig) -> None:
         f"[INFO] Input views recentered by {np.linalg.norm(recenter_state):.3f} units."
     )
 
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats(device)
+    footprint_time_start = time.perf_counter()
     if args.footprint_estimation == "prior":
-        footprint_axes = infer_spatial_axes(meta)
+        footprint_axes = "xy" if args.footprint_axes == "xy" else infer_spatial_axes(meta)
         meta["estimated_footprints"] = estimate_footprints_from_prior(
             meta=meta,
             axis_indices=spatial_axis_indices(footprint_axes),
@@ -408,6 +433,23 @@ def main(cfg: DictConfig) -> None:
         del footprint_model
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
+
+    if device.type == "cuda":
+        torch.cuda.synchronize(device)
+    footprint_seconds = float(time.perf_counter() - footprint_time_start)
+    footprint_timing = {
+        "schema": "footprint_time_v1",
+        "model": model_name,
+        "footprint_estimation": str(args.footprint_estimation),
+        "axes": footprint_axes,
+        "seconds": footprint_seconds,
+        "scope": "Footprint preparation including model initialization/weight loading for sequential; depth IO for prior.",
+        "num_images": len(meta["stems"]),
+        "peak_gpu_memory_allocated_mib": (float(torch.cuda.max_memory_allocated(device)) / (1024 ** 2) if device.type == "cuda" else None),
+    }
+    (output_dir / "footprint_time.json").write_text(
+        json.dumps(footprint_timing, indent=2), encoding="utf-8"
+    )
 
     # ------------------------------------------------------------------
     # 5. Spatial chunking
@@ -567,6 +609,7 @@ def main(cfg: DictConfig) -> None:
             "timing_scope": ["chunking", "model_prediction", "post_alignment"],
             "excluded": [
                 "scene_data_loading",
+                "footprint_estimation",
                 "model_initialization_and_weight_loading",
                 "chunk_data_loading_and_preprocessing",
                 "prediction_postprocessing",
@@ -727,6 +770,7 @@ def main(cfg: DictConfig) -> None:
         if device.type == "cuda":
             torch.cuda.synchronize(device)
         model_prediction_start = time.perf_counter()
+        torch.manual_seed(int(args.inference_seed) + int(chunk_id))
         with torch.no_grad():
             preds = model(chunk_views)
         if device.type == "cuda":
@@ -772,61 +816,6 @@ def main(cfg: DictConfig) -> None:
                     "[INFO] Recovered bootstrap intrinsics from chunk 0: "
                     f"fx={K_np[0, 0]:.3f}, fy={K_np[1, 1]:.3f}, "
                     f"cx={K_np[0, 2]:.3f}, cy={K_np[1, 2]:.3f}"
-                )
-
-        if bootstrap_depth:
-            keep_core = {
-                int(i)
-                for i in core_indices
-                if future_overlap_counter.get(int(i), 0) > 0
-            }
-            keep_seam = {
-                int(i)
-                for i in overlap_indices
-                if future_overlap_counter.get(int(i), 0) > 0
-            }
-
-            core_depth_cache = build_depth_prior_cache(
-                preds,
-                indices,
-                keep_indices=keep_core,
-                valid_masks=depth_conf_keep_masks,
-            )
-            seam_depth_cache = build_depth_prior_cache(
-                preds,
-                indices,
-                keep_indices=keep_seam,
-                valid_masks=depth_conf_keep_masks,
-            )
-
-            core_inserted = 0
-            core_replaced = 0
-            for global_idx, depth in core_depth_cache.items():
-                global_idx = int(global_idx)
-                if global_idx in depth_prior_cache:
-                    core_replaced += 1
-                else:
-                    core_inserted += 1
-                depth_prior_cache[global_idx] = depth
-
-            seam_inserted = 0
-            seam_skipped_existing = 0
-            for global_idx, depth in seam_depth_cache.items():
-                global_idx = int(global_idx)
-                if global_idx in depth_prior_cache:
-                    seam_skipped_existing += 1
-                    continue
-                depth_prior_cache[global_idx] = depth
-                seam_inserted += 1
-
-            if core_depth_cache or seam_depth_cache:
-                run_logger.detail(
-                    f"[chunk {chunk_id:03d}] cached predicted depth priors: "
-                    f"core_inserted={core_inserted}, "
-                    f"core_replaced={core_replaced}, "
-                    f"seam_inserted={seam_inserted}, "
-                    f"seam_skipped_existing={seam_skipped_existing}, "
-                    f"cache_size={len(depth_prior_cache)}"
                 )
 
         collect_point_indices = None
@@ -879,6 +868,11 @@ def main(cfg: DictConfig) -> None:
                 mode=align_mode,
                 chunk_id=chunk_id,
                 reference_cams_by_stem=input_pose_cams_by_stem_map,
+                reference_rotations_by_stem={
+                    str(stem): np.asarray(cam["T_c2w"])[:3, :3]
+                    for stem, cam in meta["cams"].items()
+                    if cam.get("rotation_prior_available", True)
+                },
                 raw_pred_points=raw_points,
                 raw_pred_colors=raw_colors,
                 pred_maps=pred_maps,
@@ -914,6 +908,73 @@ def main(cfg: DictConfig) -> None:
                 "note": "no alignment applied",
                 "chunk_id": int(chunk_id),
             }
+
+        if bootstrap_depth:
+            # Pi3X has an arbitrary per-chunk scale. Cached depths must use
+            # the SAME units as next chunk's external camera translations.
+            depth_cache_scale = float(align_meta["scale"]) if model_name == "pi3x" else 1.0
+            if model_name == "pi3x" and not bool(align_meta.get("valid", False)):
+                raise RuntimeError("Cannot propagate Pi3X depth without a valid pose-anchor scale.")
+            align_meta["depth_cache_scale"] = depth_cache_scale
+            run_logger.detail(
+                f"[chunk {chunk_id:03d}] depth cache scale={depth_cache_scale:.9g}; "
+                "Pi3X depth units follow input pose anchors"
+            )
+            keep_core = {
+                int(i)
+                for i in core_indices
+                if future_overlap_counter.get(int(i), 0) > 0
+            }
+            keep_seam = {
+                int(i)
+                for i in overlap_indices
+                if future_overlap_counter.get(int(i), 0) > 0
+            }
+
+            core_depth_cache = build_depth_prior_cache(
+                preds,
+                indices,
+                keep_indices=keep_core,
+                valid_masks=depth_conf_keep_masks,
+                depth_scale=depth_cache_scale,
+            )
+            seam_depth_cache = build_depth_prior_cache(
+                preds,
+                indices,
+                keep_indices=keep_seam,
+                valid_masks=depth_conf_keep_masks,
+                depth_scale=depth_cache_scale,
+            )
+
+            core_inserted = 0
+            core_replaced = 0
+            for global_idx, depth in core_depth_cache.items():
+                global_idx = int(global_idx)
+                if global_idx in depth_prior_cache:
+                    core_replaced += 1
+                else:
+                    core_inserted += 1
+                depth_prior_cache[global_idx] = depth
+
+            seam_inserted = 0
+            seam_skipped_existing = 0
+            for global_idx, depth in seam_depth_cache.items():
+                global_idx = int(global_idx)
+                if global_idx in depth_prior_cache:
+                    seam_skipped_existing += 1
+                    continue
+                depth_prior_cache[global_idx] = depth
+                seam_inserted += 1
+
+            if core_depth_cache or seam_depth_cache:
+                run_logger.detail(
+                    f"[chunk {chunk_id:03d}] cached predicted depth priors: "
+                    f"core_inserted={core_inserted}, "
+                    f"core_replaced={core_replaced}, "
+                    f"seam_inserted={seam_inserted}, "
+                    f"seam_skipped_existing={seam_skipped_existing}, "
+                    f"cache_size={len(depth_prior_cache)}"
+                )
 
         gsplat_meta: Dict[str, object] = {
             "enabled": False,
@@ -1072,7 +1133,7 @@ def main(cfg: DictConfig) -> None:
     final_global_align_meta = apply_final_global_pose_alignment(
         chunk_records=chunk_records,
         reference_centers_by_stem=input_pose_cams_by_stem_map,
-        mode=str(args.align),
+        mode=("scale_yaw_translation" if align_mode == "orientation_scale_yaw_translation" else align_mode),
         seed=0,
     )
     post_chunk_align_summary["final_global_pose_alignment"] = (
@@ -1167,6 +1228,16 @@ def main(cfg: DictConfig) -> None:
         compress_eval=False,
         processing_time=processing_time_meta,
         gt_io_workers=args.scene_io_workers,
+    )
+
+    # End-to-end reconstruction timing is separate from legacy kernel timing.
+    (output_dir / "reconstruction_time.json").write_text(
+        json.dumps({
+            "schema": "reconstruction_wall_v1",
+            "seconds": float(time.perf_counter() - reconstruction_wall_start),
+            "footprint_seconds": footprint_seconds,
+            "scope": "Scene manifest loading through final RRD/eval export; includes footprint setup, model loading and IO; excludes evaluation and optional deferred exports.",
+        }, indent=2), encoding="utf-8"
     )
 
     stage("Evaluation", "computing aligned pose and point-cloud metrics")

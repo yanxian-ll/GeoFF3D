@@ -1,0 +1,17 @@
+defaults:
+  - default
+
+num_views: 8
+covisibility_thres_min: 0.3
+covisibility_thres_max: 1.0
+sampling_mode: random_walk
+
+resolution_test_a3dreal: ${dataset.resolution_options.518_1_33_ar}
+resolution_test_a3dsynl: ${dataset.resolution_options.518_1_33_ar}
+resolution_test_usegeo: ${dataset.resolution_options.518_1_33_ar}
+resolution_test_urbanscene3d: ${dataset.resolution_options.518_1_33_ar}
+
+test_dataset:
+  "+ 60 @ ${dataset.urbanscene3d_wai.test.dataset_str}
+   + 30 @ ${dataset.usegeo_wai.test.dataset_str}
+   + 135 @ ${dataset.a3dreal_wai.test.dataset_str}"

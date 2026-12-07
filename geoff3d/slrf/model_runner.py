@@ -76,6 +76,9 @@ def resolve_prior_policy(args, model_name: str, meta: Dict[str, object]) -> Dict
         "bootstrap_depth": False,
     }
 
+    if "prior_robustness" in meta:
+        policy["prior_corruption_schema"] = meta["prior_robustness"]["schema"]
+
     if model_name in {"pi3", "vggt", "vggt_omega"}:
         policy.update({
             "pose": "none",
@@ -89,6 +92,11 @@ def resolve_prior_policy(args, model_name: str, meta: Dict[str, object]) -> Dict
         return policy
 
     if model_name == "pi3x":
+        prior_mode = str(getattr(args, "pi3x_prior_mode", "enabled")).lower().strip()
+        if prior_mode not in {"legacy", "enabled"}:
+            raise ValueError("pi3x_prior_mode must be legacy or enabled.")
+        policy["pi3x_prior_mode"] = prior_mode
+        policy["depth_cache_units"] = "input_pose_anchor_scale"
         depth_default = "input" if has_depth else "pred"
 
         pose = str(args.pose_prior).lower().strip()
@@ -266,6 +274,10 @@ def build_prior_overrides(model: str, policy: Dict[str, object]) -> List[str]:
         add_prob("world_translation_prob", use_t)
         add_prob("world_rotation_prob", use_r)
 
+    if model == "pi3x" and policy.get("pi3x_prior_mode", "legacy") == "enabled":
+        add_prob("overall_prob", True)
+        add_prob("cam_prob", policy.get("pose") == "input")
+
     # ray/depth：对支持的模型显式打开或关闭
     if model in {"geoff3d", "pi3x"}:
         add_prob("ray_dirs_prob", policy.get("ray") == "input")
@@ -287,6 +299,10 @@ def apply_runtime_prior_policy(model: torch.nn.Module, policy: Dict[str, object]
         set_model_task_prob(model, "world_rotation_prob", False)
         return
 
+    if model_name == "pi3x" and policy.get("pi3x_prior_mode", "legacy") == "enabled":
+        set_model_task_prob(model, "overall_prob", True)
+        set_model_task_prob(model, "cam_prob", policy.get("pose") == "input")
+
     set_model_task_prob(model, "ray_dirs_prob", policy.get("ray") == "input")
     set_model_task_prob(model, "depth_prob", policy.get("depth") == "input")
     set_model_task_prob(model, "world_translation_prob", policy.get("translation") == "input")
@@ -297,6 +313,7 @@ def apply_runtime_prior_policy(model: torch.nn.Module, policy: Dict[str, object]
 # Model initialization
 # ---------------------------------------------------------------------------
 WRAPPER_PRETRAINED_PATH_FIELDS = {
+    "geoff3d": "pretrained_model_name_or_path",
     "pi3x": "pretrained_model_name_or_path",
     "vggt": "pretrained_model_name_or_path",
 }
@@ -710,7 +727,12 @@ def build_depth_prior_cache(
     indices: Sequence[int],
     keep_indices: Optional[Set[int]] = None,
     valid_masks: Optional[Sequence[Optional[np.ndarray]]] = None,
+    depth_scale: float = 1.0,
 ) -> Dict[int, torch.Tensor]:
+    # A world Sim(3) multiplies camera-local z-depth by its scale only.
+    # Rotation/translation change world coordinates, not the camera-local axes.
+    if not np.isfinite(depth_scale) or depth_scale <= 0:
+        raise ValueError("depth_scale must be finite and positive.")
     cache: Dict[int, torch.Tensor] = {}
     keep_indices = set(int(i) for i in keep_indices) if keep_indices is not None else None
 
@@ -725,7 +747,7 @@ def build_depth_prior_cache(
 
         depth = pred_depth_prior(pred, valid_mask=valid_mask)
         if depth is not None:
-            cache[global_idx] = depth.detach().cpu()
+            cache[global_idx] = (depth * float(depth_scale)).detach().cpu()
 
     return cache
 

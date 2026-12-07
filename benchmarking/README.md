@@ -239,3 +239,11 @@ Use `--list-methods` and `--list-metrics` to inspect the available inputs.
 | TTT3R | [Inception3D/TTT3R](https://github.com/Inception3D/TTT3R) |
 | VGGT-SLAM / VGGT-SLAM 2.0 | [MIT-SPARK/VGGT-SLAM](https://github.com/MIT-SPARK/VGGT-SLAM) |
 | VGGT-Long | [DengKaiCQ/VGGT-Long](https://github.com/DengKaiCQ/VGGT-Long) |
+
+## Additional evaluation protocols
+
+- [Footprint source comparison](bash_scripts/footprint/README.md)
+- [Crossed alignment comparison](bash_scripts/crossed/README.md)
+- [Raw-world metrics](bash_scripts/raw_world/README.md)
+- [Prior robustness](bash_scripts/prior_robustness/README.md)
+- [Independent dense N-view model evaluation](../model_benchmarking/bash_scripts/README.md)

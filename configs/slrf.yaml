@@ -9,6 +9,8 @@ scene_dir: ???
 output_path: ???
 checkpoint: ???
 device: auto
+# Reset torch RNG per chunk for reproducible prior sampling/normalization.
+inference_seed: 0
 
 
 # Scene input
@@ -26,6 +28,8 @@ spatial_partition: footprint_tree
 # prior: compute footprints from matching cams/*.txt and metric depth/*.exr.
 # sequential: estimate footprints with a preliminary ordered model pass.
 footprint_estimation: sequential
+# auto: historical behavior; xy: fix both footprint sources to horizontal axes.
+footprint_axes: auto
 max_chunk_size: 32
 min_chunk_size: 8
 max_chunks: 0
@@ -38,6 +42,8 @@ chunk_order: spatial_center_bfs
 # Prior and alignment policy
 # Pi3X only. choices: input, none
 pose_prior: input
+# legacy: preserve pre-September task gates; enabled: explicitly activate conditioning.
+pi3x_prior_mode: enabled
 # GeoFF3D only. Required value: input
 translation_prior: input
 # GeoFF3D only. choices: input, none
@@ -49,7 +55,8 @@ ray_prior: pred
 depth_prior: pred
 # GeoFF3D choices: none, scale, translation, scale_translation,
 #                    scale_yaw_translation, yaw_translation, sim3
-# Pi3X, Pi3, VGGT, and VGGT-Omega only support: sim3
+# Pi3X additionally supports orientation_scale_yaw_translation using input rotations.
+# Pi3, VGGT, and VGGT-Omega only support: sim3
 align: sim3
 
 
@@ -89,6 +96,23 @@ pose_perturb_xy_max: 2.0
 pose_perturb_z_max: 2.0
 pose_perturb_yaw_max_deg: 3.0
 pose_perturb_seed_offset: 930001
+
+# Experiment 4 opt-in. Legacy pose_perturb behavior remains unchanged when false.
+pose_robustness:
+  enabled: false
+  translation_std: [0.5, 0.5, 0.8]
+  rotation_std_deg: [0.0, 0.0, 1.0]
+  translation_xy_max: 2.0
+  translation_z_max: 2.0
+  rotation_clip_deg: [0.0, 0.0, 3.0]
+  translation_bias: [0.0, 0.0, 0.0]
+  rotation_bias_deg: [0.0, 0.0, 0.0]
+  translation_drift_end: [0.0, 0.0, 0.0]
+  rotation_drift_end_deg: [0.0, 0.0, 0.0]
+  correlation: 0.0
+  missing_translation: 0.0
+  missing_rotation: 0.0
+
 
 
 # Prediction filtering

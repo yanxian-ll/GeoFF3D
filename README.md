@@ -129,15 +129,55 @@ in the YAML file beside each runner. Results are written to
 `experiments/benchmarking/`.
 
 ```bash
+# SLRF methods: GeoFF3D, Pi3X + SLRF, VGGT + SLRF, and VGGT-Omega + SLRF.
 python benchmarking/bash_scripts/ours/run_all.py
+# Streaming baselines: LingBot-Map, STream3R, StreamVGGT, and TTT3R.
 bash benchmarking/bash_scripts/stream/run_all.sh
+# Optimization baselines: VGGT-Long, VGGT-SLAM 2.0, and VGGT-SLAM (Sim3 / SL4).
 bash benchmarking/bash_scripts/optim/run_all.sh
+# GeoFF3D ablations: partitioning, alignment, propagation, training stage, pose priors,
+# and chunk size; also includes the image-only COLMAP dense baseline.
 bash benchmarking/bash_scripts/ablation/run_all.sh
+# Efficiency/scalability: GeoFF3D, VGGT-SLAM 2.0, and LingBot-Map.
 bash benchmarking/bash_scripts/efficiency_scalability/run_all.sh
 ```
 
 See [benchmarking/README.md](benchmarking/README.md) for input formats, configuration,
 outputs, checkpoints, and result statistics.
+
+## Extended reconstruction and evaluation
+
+SLRF now exposes `pi3x_prior_mode=enabled` (default) to explicitly activate Pi3X
+conditioning gates; use `legacy` to reproduce historical task gates. Propagated
+Pi3X depth follows the aligned pose scale. `inference_seed=0` controls per-chunk
+sampling, and `footprint_axes=xy` fixes footprint partitioning to horizontal axes.
+Pi3X additionally supports `align=orientation_scale_yaw_translation` with
+`pose_prior=input`.
+
+Optional experiments (configure scene/checkpoint paths in their YAML files):
+
+```bash
+# Footprint-source comparison: GeoFF3D, Pi3X, and VGGT; print commands only.
+bash benchmarking/bash_scripts/footprint/run_all.sh --dry-run
+# Predictor x alignment: Pi3X / GeoFF3D with Sim3 / gravity-aligned backends; print commands only.
+bash benchmarking/bash_scripts/crossed/run_all.sh --dry-run
+# GeoFF3D prior robustness: synthetic noise, bias, drift, and missing priors; print commands only.
+bash benchmarking/bash_scripts/prior_robustness/run_all.sh --dry-run
+```
+
+See the experiment READMEs for footprint-source comparison, crossed alignment,
+raw-world evaluation, and synthetic prior noise, bias, drift and missing data:
+[footprint](benchmarking/bash_scripts/footprint/README.md),
+[crossed](benchmarking/bash_scripts/crossed/README.md),
+[raw world](benchmarking/bash_scripts/raw_world/README.md),
+[prior robustness](benchmarking/bash_scripts/prior_robustness/README.md).
+Robustness mode is opt-in; historical pose perturbation remains available.
+Runs also export footprint timing and reconstruction resource statistics.
+
+Independent dense N-view model evaluation is documented in
+[model_benchmarking/bash_scripts/README.md](model_benchmarking/bash_scripts/README.md).
+It supports the existing GeoFF3D, Pi3 and VGGT models without changing the
+original Torch/xFormers dependencies.
 
 ## Acknowledgements
 

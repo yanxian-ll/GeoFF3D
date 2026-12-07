@@ -5,6 +5,8 @@ from __future__ import annotations
 
 from typing import Dict, List, Optional, Sequence, Tuple
 
+import time
+
 import numpy as np
 
 from geoff3d.slrf.scene_io import (
@@ -23,6 +25,7 @@ ALIGN_MODES = {
     "scale_yaw_translation",
     "yaw_translation",
     "sim3",
+    "orientation_scale_yaw_translation",
 }
 
 def _restore_points_inplace(
@@ -77,7 +80,7 @@ def recenter_anchor_from_meta(meta: Dict[str, object]) -> np.ndarray:
     cams = meta.get("cams", {})
     for stem in meta.get("stems", []):
         cam = cams.get(stem) if isinstance(cams, dict) else None
-        if cam is None:
+        if cam is None or not cam.get("translation_prior_available", True):
             continue
         T = np.asarray(cam.get("T_c2w", None), dtype=np.float64)
         if T.shape == (4, 4) and np.isfinite(T[:3, 3]).all():
@@ -637,6 +640,31 @@ def estimate_chunk_pose_alignment(
     }
 
 
+def estimate_orientation_initialization(current_cams, reference_rotations, target_stems):
+    """Chordal SO(3) mean of R_prior @ R_pred.T (camera-to-world).
+
+    reference_rotations must come from the perturbed input metadata, never GT.
+    This solves the predictor's full rotational gauge before yaw-only anchoring.
+    """
+    allowed = set(map(str, target_stems))
+    corrections = []
+    for cam in current_cams:
+        stem = str(cam["stem"])
+        if stem not in allowed or stem not in reference_rotations:
+            continue
+        prior = np.asarray(reference_rotations[stem], dtype=np.float64)
+        pred = np.asarray(cam["T_c2w"], dtype=np.float64)[:3, :3]
+        if prior.shape == (3, 3) and np.isfinite(prior).all() and np.isfinite(pred).all():
+            corrections.append(prior @ pred.T)
+    if not corrections:
+        raise ValueError("Orientation initialization requires matched input rotation priors.")
+    u, singular, vt = np.linalg.svd(np.sum(corrections, axis=0))
+    if singular[-1] < 1e-8:
+        raise ValueError("Orientation initialization is degenerate.")
+    rotation = u @ np.diag([1., 1., np.linalg.det(u @ vt)]) @ vt
+    return rotation, len(corrections)
+
+
 def apply_chunk_pose_alignment(
     mode: str,
     chunk_id: int,
@@ -647,6 +675,7 @@ def apply_chunk_pose_alignment(
     raw_pred_cams: Sequence[Dict[str, object]],
     target_stems: Sequence[str],
     seed: int,
+    reference_rotations_by_stem: Optional[Dict[str, np.ndarray]] = None,
 ) -> Tuple[
     np.ndarray,
     np.ndarray,
@@ -654,8 +683,21 @@ def apply_chunk_pose_alignment(
     List[Dict[str, object]],
     Dict[str, object],
 ]:
+    orientation_meta = None
+    initialization = np.eye(3)
+    if mode == "orientation_scale_yaw_translation":
+        orientation_start = time.perf_counter()
+        initialization, count = estimate_orientation_initialization(
+            raw_pred_cams, reference_rotations_by_stem or {}, target_stems,
+        )
+        raw_pred_points = apply_similarity_to_points(raw_pred_points, 1., initialization, np.zeros(3))
+        pred_maps = apply_similarity_to_point_maps(pred_maps, 1., initialization, np.zeros(3))
+        raw_pred_cams = apply_similarity_to_cameras(raw_pred_cams, 1., initialization, np.zeros(3))
+        orientation_meta = {"R": initialization.tolist(), "num_corr": count,
+                            "source": "perturbed_input_camera_rotations",
+                            "seconds": time.perf_counter() - orientation_start}
     align_meta = estimate_chunk_pose_alignment(
-        mode=mode,
+        mode="scale_yaw_translation" if orientation_meta else mode,
         chunk_id=chunk_id,
         reference_cams_by_stem=reference_cams_by_stem,
         raw_pred_cams=raw_pred_cams,
@@ -674,6 +716,11 @@ def apply_chunk_pose_alignment(
     pred_cams_aligned = apply_similarity_to_cameras(
         raw_pred_cams, scale, R, t
     )
+    if orientation_meta is not None:
+        align_meta["mode"] = mode
+        align_meta["orientation_initialization"] = orientation_meta
+        align_meta["constrained_R"] = align_meta["R"]
+        align_meta["R"] = (R @ initialization).tolist()
     return (
         pred_points_aligned,
         raw_pred_colors,

@@ -1,0 +1,26 @@
+methods:
+  geoff3d:
+    checkpoint: checkpoints/geoff3d/checkpoint-best.pth
+  pi3x:
+    checkpoint: checkpoints/pi3x-ft/checkpoint-best.pth
+  vggt:
+    checkpoint: checkpoints/vggt-ft/checkpoint-best.pth
+datasets:
+- name: usegeo
+  enabled: true
+  root: /opt/data/private/dataset/data/usegeo
+  scenes:
+  - dataset1
+- name: uavff3d_real
+  enabled: true
+  root: /opt/data/private/dataset/data/UAVFF3D-Real
+  scenes:
+  - nanfang_ndir2
+- name: uavscenes
+  enabled: true
+  root: /opt/data/private/dataset/data/uavscenes
+  params:
+    input:
+      stride: 3
+  scenes:
+  - interval5_AMtown01
